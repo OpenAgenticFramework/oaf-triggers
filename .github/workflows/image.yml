@@ -121,14 +121,13 @@ jobs:
           cache-to: type=gha,mode=max
       # A negative control: without the forwarded key the private dependency is unreachable, so a
       # build that succeeds without it is a build that got the kernel from somewhere else.
-      - name: Negative control, a build without the SSH mount must fail
+      # The kernel is public and pinned over https, so a person with no key must be able to build
+      # this image. This used to require the opposite, while the kernel was private.
+      - name: A build without any SSH mount succeeds
         if: env.PUSH != 'true'
         run: |
-          if docker buildx build --no-cache --pull=false -f Dockerfile . >/dev/null 2>&1; then
-            echo "build without the SSH mount succeeded; the kernel dependency is not enforced" >&2
-            exit 1
-          fi
-          echo "build without the SSH mount failed, as required"
+          docker buildx build --no-cache --pull=false -f Dockerfile . >/dev/null
+          echo "build without an SSH mount succeeded, as required"
       - name: Print the digest and smoke-test it
         if: env.PUSH == 'true'
         env:
