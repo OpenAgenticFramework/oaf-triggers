@@ -34,5 +34,7 @@
 # resolver reads for a forwarded run credential (OpenAgenticFramework#627).
 # Now the oaf-api main image at 39e90a7 (image run 46217807146): oaf-api#651, the guard pin for
 # 0013 (A14 runs a trigger a person stopped, OpenAgenticFramework#656).
-image=ghcr.io/openagenticframework/oaf-api@sha256:70f194a371334b6719e36c4b3ace9e57b2192f33878bfd342de300fcc79ce1ce
-commit=39e90a758f6111505f9a55af4bd73941f0988a8e
+# Now the oaf-api main image at 2db49b5, built by the public repository: the earlier pins were
+# private builds that are no longer in the registry.
+image=ghcr.io/openagenticframework/oaf-api@sha256:6a37b9927f3cab93ea6f7bc25057295ee1ee74da7aed2c07367d4c2f8a14dc7d
+commit=2db49b57cac63ed4124a861bda1df29b15a47692
