@@ -11,8 +11,8 @@ nav_order: 4
 
 ## Local checks
 
-Use Python 3.12 and uv. The current lockfile fetches component dependencies from GitHub over SSH,
-so configure read access before syncing.
+Use Python 3.12 and uv. The lockfile fetches the organisation's own dependencies from GitHub over
+https, so no GitHub account or SSH key is needed.
 
 ```bash
 uv sync --frozen
