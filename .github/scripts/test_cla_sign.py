@@ -755,13 +755,10 @@ class Workflow(unittest.TestCase):
         self.assertIn(f"contains(github.event.comment.body, '{word}')", self.job("auto-sign"))
         self.assertIn(word, S.replace(" and ", "\nand ").replace(" the ", "\n the "))
 
-    def test_signers_are_never_dropped(self):
-        # A concurrency group would cancel a waiting signer; concurrency.queue, which prevented
-        # that, does not start on a public repository. So no group, and the script retries.
+    def test_signers_are_queued_not_dropped(self):
         sign = self.job("auto-sign")
-        self.assertNotIn("concurrency:", sign)
-        self.assertNotIn("queue:", sign)
-        self.assertGreaterEqual(cla_sign.ATTEMPTS, 3)
+        self.assertIn("\n      queue: max\n", sign + "\n")
+        self.assertIn("\n      cancel-in-progress: false", sign)
 
     def test_the_signing_job_never_checks_out_pull_request_code(self):
         sign = self.job("auto-sign")

@@ -48,11 +48,14 @@ jobs:
       pull-requests: write
     outputs:
       result: ${{ steps.record.outputs.result }}
-    # No concurrency group. A group keeps one pending slot, so a third signer arriving while one job
-    # runs and one waits would cancel the waiting one and lose a signature; the setting that queues
-    # them instead (concurrency.queue) makes the workflow fail to start on a public repository.
-    # Parallel jobs are safe: the script fetches the signatures branch, appends and pushes, and a
-    # push rejected because another signer landed first costs a retry, not a signature.
+    # One signing job at a time per repository, and every one waits its turn. Without the queue
+    # setting a group keeps a single pending slot, so a third signer arriving while one runs and one
+    # waits would cancel the waiting one -- the lost signature this queue exists to prevent. The
+    # script's bounded fetch-and-retry covers anything else pushing to the signatures branch.
+    concurrency:
+      group: cla-auto-sign
+      queue: max
+      cancel-in-progress: false
 
     steps:
       # The event's own commit, on the default branch; never the pull request. The script reads the
