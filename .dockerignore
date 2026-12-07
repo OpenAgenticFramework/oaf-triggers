@@ -1,0 +1,14 @@
+.git
+.venv
+# .github stays out of the image except the pinned github.com host keys, which are copied in
+# (OpenAgenticFramework#712). Its contents are excluded, not the directory, so the exception below
+# is reachable by every builder.
+.github/*
+!.github/github_known_hosts
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+tests
+scripts
+docs

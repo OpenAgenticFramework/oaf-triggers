@@ -1,0 +1,162 @@
+name: Image
+
+on:
+  pull_request:
+    branches: [ main ]
+    # Drafts: required jobs fail at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+# No workflow_dispatch: this workflow publishes, and a dispatch key must not be able to publish
+# (ADR 0021 point 9). Images go only to the private GHCR. A push to main publishes too, so a
+# release can pin a digest for every merged commit, not only for tags.
+
+concurrency:
+  group: image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether this change is documentation-only (OpenAgenticFramework#698). The gated jobs below read
+  # the answer and skip on a documentation-only PULL REQUEST; on a push to main and on a dispatch
+  # they run whatever it says. The cheap jobs do not read it and always run.
+  #
+  # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. Every way
+  # of not knowing -- no range, a failed diff, an empty diff, an error -- answers `false`, and a
+  # failure of this job does not skip anything either: each gated job's `if:` starts with
+  # `!cancelled()`, so a failed `changes` still lets it run, and an empty output is not `'true'`.
+  # Without that guard a failed `changes` would SKIP a required check, and GitHub counts a skipped
+  # required check as passing.
+  changes:
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    name: Documentation-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the merge base of the range must be reachable
+      # Pull request: the PR base against its head. Push: the push range. Dispatch: no range, so
+      # the answer is `false`. Values pass through env, never into the script text.
+      #
+      # The classifier is taken from the BASE revision, never from the checkout: the checkout is
+      # the pull request's tree, and a pull request that could edit the classifier could skip its
+      # own expensive jobs. On a push the base is the before-sha. A base without the script (no
+      # range, an all-zero before-sha, or a base older than this change) answers `false`.
+      - name: Decide
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+  image:
+    name: image
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+      IMAGE: ghcr.io/openagenticframework/oaf-triggers
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Read the oaf-kernel revision
+        id: kernel
+        run: |
+          rev=$(sed -n 's#^oaf-kernel = .*\(rev\|tag\) = "\([^"]*\)".*#\2#p' pyproject.toml)
+          test -n "$rev" || { echo "oaf-kernel pin not found in pyproject.toml" >&2; exit 1; }
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+      # On every run, not only when pushing: the Dockerfile pulls ghcr.io/astral-sh/uv, and a job
+      # that does not log in sends whatever credential the last job left in this self-hosted
+      # runner's DOCKER_CONFIG. A token from a run that has already ended answers `denied: denied`
+      # (seen on oaf-triggers#18 and #21), while this job's own token is the one it knows is live.
+      # Same fix as oaf-runner's image workflow; the logout at the end leaves nothing behind.
+      - name: Log in to the private GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ghcr.io/openagenticframework/oaf-triggers
+          tags: |
+            type=ref,event=tag
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.openagentic.oaf-kernel=${{ steps.kernel.outputs.rev }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: BUILD_COMMIT=${{ github.sha }}
+          ssh: default
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # A negative control: without the forwarded key the private dependency is unreachable, so a
+      # build that succeeds without it is a build that got the kernel from somewhere else.
+      - name: Negative control, a build without the SSH mount must fail
+        if: env.PUSH != 'true'
+        run: |
+          if docker buildx build --no-cache --pull=false -f Dockerfile . >/dev/null 2>&1; then
+            echo "build without the SSH mount succeeded; the kernel dependency is not enforced" >&2
+            exit 1
+          fi
+          echo "build without the SSH mount failed, as required"
+      - name: Print the digest and smoke-test it
+        if: env.PUSH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          KERNEL_REV: ${{ steps.kernel.outputs.rev }}
+        run: |
+          test -n "$DIGEST" || { echo "no digest from the build" >&2; exit 1; }
+          ref="${IMAGE}@${DIGEST}"
+          echo "image:  $ref"
+          echo "commit: ${{ github.sha }}"
+          echo "oaf-kernel: $KERNEL_REV"
+          {
+            echo "### oaf-triggers image"
+            echo "- digest: \`$DIGEST\`"
+            echo "- pin: \`$ref\`"
+            echo "- commit: \`${{ github.sha }}\`"
+            echo "- oaf-kernel: \`$KERNEL_REV\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          docker image rm "$ref" >/dev/null 2>&1 || true
+          docker pull "$ref"
+          # The entry point, the migrations package, and the build commit the image says it was made from.
+          docker run --rm --entrypoint python "$ref" -c \
+            "import os, oaf_triggers.app, oaf_triggers.migrations; \
+             print('commit', os.environ['OAF_BUILD_COMMIT'])"
+          if docker history --no-trunc "$ref" | grep -qiE 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|github_pat_'; then
+            echo "key material in docker history" >&2
+            exit 1
+          fi
+      - name: Log out of the private GHCR
+        if: always()
+        run: docker logout ghcr.io || true

@@ -1,0 +1,23 @@
+name: github.com host keys
+description: >-
+  Make this job's git trust only github.com's pinned SSH host keys (.github/github_known_hosts),
+  with strict host key checking, instead of whatever key the connection presents.
+
+# Replaces asking github.com for its key at build time and appending the answer to ~/.ssh/known_hosts,
+# which wrote down whatever answered and so could not tell github.com from an impostor
+# (OpenAgenticFramework#712). The pinned file is copied
+# into $RUNNER_TEMP, which the runner empties after the job, and git is pointed at it alone: the
+# runner's ~/.ssh/known_hosts (shared by every job on a self-hosted runner, and holding whatever
+# earlier scans appended) and the system file are not consulted. A key that does not match fails the
+# fetch with "Host key verification failed" rather than being added.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        cp "$GITHUB_ACTION_PATH/../../github_known_hosts" "$RUNNER_TEMP/github_known_hosts"
+        # git runs GIT_SSH_COMMAND through sh, and ssh splits an unquoted UserKnownHostsFile on
+        # spaces: the path is quoted for both, so a $RUNNER_TEMP with a space still names one file.
+        echo "GIT_SSH_COMMAND=ssh -o 'UserKnownHostsFile=\"$RUNNER_TEMP/github_known_hosts\"' -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"

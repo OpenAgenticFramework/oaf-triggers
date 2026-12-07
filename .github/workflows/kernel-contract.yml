@@ -1,0 +1,311 @@
+name: Kernel contract
+# The kernel contract run (ADR 0021 points 6 and 7): installs an oaf-kernel commit in place of the
+# pin in pyproject.toml, without changing it, and runs tests/contract. Nightly against
+# oaf-kernel's main; on dispatch against the commit named. The job summary's first line,
+# `kernel sha: <sha>`, is the commit actually installed, which the kernel's tag gate compares
+# (oaf-kernel docs/RELEASING.md).
+run-name: kernel-contract ${{ inputs.kernel_sha || 'nightly' }}
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      kernel_sha:
+        description: Full 40-character oaf-kernel commit sha (not a tag or branch)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  # The database the contract fixtures need is bootstrapped and migrated by the pinned oaf-api
+  # image (scripts/db_setup.sh), which is pulled from the private GitHub container registry.
+  packages: read
+
+# Runs for one kernel commit queue rather than cancel the running one: a cancelled run is no
+# result for the gate, so it would have to be re-dispatched.
+concurrency:
+  group: kernel-contract-${{ inputs.kernel_sha || 'nightly' }}
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    name: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Postgres 16 with pgvector 0.8.0, by digest, as oaf-api's CI: from oaf-api#459 its
+        # bootstrap creates the `vector` extension, which plain postgres:16 does not have.
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CI: "true"
+      KERNEL_REPO: ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git
+      REQUESTED: ${{ inputs.kernel_sha || 'nightly' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - name: resolve the kernel commit
+        id: kernel
+        run: |
+          if [ "$REQUESTED" = nightly ]; then
+            sha=$(git ls-remote "$KERNEL_REPO" refs/heads/main | cut -f1)
+          else
+            sha=$REQUESTED
+          fi
+          if ! printf '%s' "$sha" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::kernel commit must be a full 40-character lowercase sha, got '$sha'"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "kernel commit: $sha"
+      - run: uv sync --frozen
+      # In place of the pin: the environment changes, pyproject.toml and uv.lock do not.
+      - name: install the kernel at that commit
+        env:
+          SHA: ${{ steps.kernel.outputs.sha }}
+        run: |
+          uv pip install --reinstall-package oaf-kernel "oaf-kernel @ git+${KERNEL_REPO}@${SHA}"
+          # The tests run kernel code: the deploy key leaves the agent before they start.
+          ssh-add -D
+      # `tests/contract` uses tests/dbfixtures.py, which needs a BOOTSTRAPPED database and the
+      # secrets directory the bootstrap writes -- not a bare `postgres` service. Without these the
+      # fixtures fail at setup, every test errors, and the job is red having executed nothing. That
+      # is what this workflow did until now. The kernel tag gate reads this job's conclusion and
+      # the `kernel sha:` line of its summary -- neither of which distinguishes "incompatible with
+      # the kernel" from "never ran", which is why the count below is now in the summary too.
+      # Same setup as test.yml's db-tests job, which is green on main.
+      - name: the pinned oaf-api image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=$(sed -n 's/^image=//p' ci/oaf-api-image)
+          commit=$(sed -n 's/^commit=//p' ci/oaf-api-image)
+          if [ -z "$image" ] || [ -z "$commit" ]; then
+            echo "::error::ci/oaf-api-image names no image, so no image's guard can accept these" \
+                 "migrations and the contract fixtures cannot be given a database. See that file."
+            exit 1
+          fi
+          # 40 lowercase hex, deliberately: the same shape the `resolve the kernel commit` step
+          # above requires, so this file makes one promise about what a commit id looks like
+          # rather than two. It would reject a SHA-256 object id, which GitHub does not issue
+          # today; if that ever changes, both checks move together.
+          if ! printf '%s' "$commit" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::ci/oaf-api-image's commit= is not a 40-character sha: '$commit'." \
+                 "An equality check against a malformed pin passes whenever the label is equally" \
+                 "malformed, so the shape is checked before the comparison." >&2
+            exit 1
+          fi
+          if ! docker image inspect "$image" > /dev/null 2>&1; then
+            # A failed pull must not leave the registry token in the runner's docker config: with
+            # `bash -e` a bare `docker logout` after `docker pull` never runs when the pull fails.
+            # The trap logs out on every exit path. A credential left in a file is the rule this
+            # repository states as "never copy a key or token into an image, a file or a log".
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            docker pull "$image"
+            docker logout ghcr.io
+            trap - EXIT
+          fi
+          built=$(docker image inspect "$image" \
+            --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          if ! printf '%s' "$built" | grep -qxE '[0-9a-f]{40}'; then
+            echo "the pinned image carries no usable revision label (got '$built')" >&2
+            exit 1
+          fi
+          if [ "$built" != "$commit" ]; then
+            echo "the pinned image was built from '$built', not oaf-api $commit" >&2
+            exit 1
+          fi
+          echo "OAF_API_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: bootstrap and migrate
+        run: |
+          scripts/db_setup.sh "$OAF_API_IMAGE" 127.0.0.1 \
+            "${{ job.services.postgres.ports['5432'] }}" "${{ runner.temp }}/oaf-secrets"
+
+      - name: contract tests
+        id: contract
+        env:
+          # The bootstrapped database, `oaf`, not the service's own `postgres`.
+          OAF_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/oaf
+          OAF_TEST_SECRETS_DIR: ${{ runner.temp }}/oaf-secrets
+        run: |
+          unset SSH_AUTH_SOCK SSH_AGENT_PID
+          set +e
+          uv run --no-sync pytest tests/contract --collect-only -q -p no:cacheprovider \
+            > "$RUNNER_TEMP/collect.txt"
+          collect=$?
+          uv run --no-sync pytest tests/contract -q -rs -p no:cacheprovider \
+            --junitxml="$RUNNER_TEMP/contract.xml"
+          tests=$?
+          # The pin must be untouched: the point of this run is that the repository still says
+          # which kernel it ships against, whatever this job installed over the top.
+          git diff --exit-code -- pyproject.toml uv.lock
+          pin=$?
+          echo "collect exit $collect, test exit $tests, pin unchanged exit $pin"
+          tail -1 "$RUNNER_TEMP/collect.txt"
+          [ "$collect" -eq 0 ] && [ "$tests" -eq 0 ] && [ "$pin" -eq 0 ]
+
+      # The gate that a job which ran nothing cannot pass.
+      #
+      # Measured 2026-11-13 on the runner host, against kernel ddf459ee, reproducing the broken job
+      # exactly: the JUnit report said `tests=34 errors=34`. So `tests` COUNTS A SETUP ERROR AS A
+      # TEST, and "executed == collected" is TRUE on the broken job -- the obvious form of this
+      # check would have ticked on the very failure it is meant to catch. The discriminating
+      # number is what actually PASSED:
+      #
+      #     passed = tests - errors - failures - skipped
+      #
+      #     broken: 34 - 34 - 0 - 0 =  0   against 34 collected  -> red
+      #     fixed:  34 -  0 - 0 - 0 = 34   against 34 collected  -> green
+      #
+      # `skipped` is subtracted rather than tolerated because this repository requires database
+      # and contract suites to show 0 skipped: a skip here is a test that did not run, and this
+      # gate exists precisely to refuse tests that did not run.
+      #
+      # It writes to the LOG and to $GITHUB_OUTPUT, never to $GITHUB_STEP_SUMMARY. The summary's
+      # first line must be `kernel sha: <sha>` because the kernel's tag gate reads exactly that
+      # line (oaf-kernel docs/RELEASING.md), and a step that appends to the summary before the
+      # `job summary` step below would put its own heading there instead -- breaking the gate this
+      # ticket exists to unblock. The counts reach the summary through that step.
+      - name: every collected test must have passed
+        id: counts
+        if: always()
+        env:
+          COLLECT: ${{ runner.temp }}/collect.txt
+          JUNIT: ${{ runner.temp }}/contract.xml
+        run: |
+          python3 -I - "$COLLECT" "$JUNIT" "$GITHUB_OUTPUT" <<'PY'
+          import re, sys, pathlib, xml.etree.ElementTree as ET
+
+          collect_path, junit_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          problems = []
+
+          def emit(line):
+              with open(out_path, "a") as fh:
+                  fh.write(line + "\n")
+
+          # A number nobody could read is "I could not see", and a gate that reads it as 0
+          # manufactures an answer instead of refusing one. So every count below is required to be
+          # present and well-formed, and its absence is a problem rather than a zero -- including
+          # the JUnit aggregates, where an earlier version of this gate did default to 0.
+          text = pathlib.Path(collect_path).read_text() if pathlib.Path(collect_path).exists() else ""
+          m = re.search(r"(\d+) tests? collected", text)
+          if not m:
+              problems.append(f"could not read a collected count from {collect_path}")
+              collected = None
+          else:
+              collected = int(m.group(1))
+
+          t = e = f = k = None
+          if not pathlib.Path(junit_path).exists():
+              problems.append(f"no JUnit report at {junit_path}: the suite did not get as far as writing one")
+          else:
+              root = ET.parse(junit_path).getroot()
+              s = root if root.tag == "testsuite" else root.find("testsuite")
+              # Each aggregate must be PRESENT and a non-negative integer. Defaulting a missing
+              # one to zero is how a report with no `errors`/`skipped` attribute reads as a clean
+              # run -- the same "an unreadable value became a number" fault this gate exists to
+              # refuse, committed inside the gate.
+              counts = {}
+              for x in ("tests", "errors", "failures", "skipped"):
+                  raw = None if s is None else s.get(x)
+                  if raw is None or not re.fullmatch(r"\d+", raw.strip()):
+                      problems.append(f"JUnit report has no usable '{x}' attribute (got {raw!r})")
+                  else:
+                      counts[x] = int(raw)
+              if len(counts) == 4:
+                  t, e, f, k = (counts[x] for x in ("tests", "errors", "failures", "skipped"))
+              else:
+                  t = e = f = k = None
+
+          if collected is None or t is None:
+              # "I could not see" is not "nothing is wrong". Refuse rather than report a number.
+              emit("line=could not measure the contract suite -- see the run")
+              emit("ok=no")
+              print("COULD NOT MEASURE -- this is not a pass.")
+              for p in problems:
+                  print(f"  - {p}")
+              sys.exit(1)
+
+          passed = t - e - f - k
+          print(f"collected={collected} passed={passed} "
+                f"(reported {t}, errors {e}, failures {f}, skipped {k})")
+
+          if e:       problems.append(f"{e} error(s): the suite failed at setup rather than running")
+          if f:       problems.append(f"{f} failure(s)")
+          if k:       problems.append(f"{k} skipped, and this repository requires 0 skipped")
+          if not collected:
+              problems.append("0 tests collected: nothing was even found to run")
+          elif passed != collected:
+              problems.append(f"{passed} passed of {collected} collected")
+
+          if problems:
+              emit(f"line={passed} of {collected} collected tests passed -- " + "; ".join(problems))
+              emit("ok=no")
+              print("FAIL")
+              for p in problems:
+                  print(f"  - {p}")
+              sys.exit(1)
+
+          emit(f"line={passed} of {collected} collected tests passed, 0 skipped")
+          emit("ok=yes")
+          print(f"PASS -- {passed} of {collected} collected tests passed, 0 skipped.")
+          PY
+
+      # The password files are throwaway and never leave this runner.
+      #
+      # `|| true` on the chmod, and it is load-bearing. Actions runs `run:` under `bash -e`, so a
+      # chmod that returns non-zero -- an absent directory, a file this user cannot chmod -- ends
+      # the step BEFORE the `rm`, and the command that deletes the passwords is skipped because
+      # the command that was only preparing for it failed. Measured 2026-11-13: under `bash -e`,
+      # `chmod /nonexistent 2>/dev/null; echo X` prints nothing and exits 1. **A `;` does not
+      # suppress errexit** -- an earlier version of this comment claimed putting both on one line
+      # fixed it, which is false and is how test.yml's copy of this cleanup still reads.
+      - if: always()
+        run: chmod -R u+w "${{ runner.temp }}/oaf-secrets" 2> /dev/null || true; rm -rf "${{ runner.temp }}/oaf-secrets"
+      - name: job summary
+        if: always()
+        env:
+          SHA: ${{ steps.kernel.outputs.sha }}
+          OUTCOME: ${{ steps.contract.outcome }}
+          COUNTS: ${{ steps.counts.outputs.line }}
+          COUNTS_OK: ${{ steps.counts.outputs.ok }}
+        run: |
+          # First line exactly `kernel sha: <sha>`: the kernel's tag gate reads it, and "unknown"
+          # is the honest value when no commit was resolved, never a guess at the request.
+          # Nothing may append to this summary before this step, or that line stops being first.
+          printf 'kernel sha: %s\n\n' "${SHA:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- requested: `%s`\n' "$REQUESTED" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- contract tests: `%s`\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          # The count, so a reader of the gate sees how many tests ran rather than only a colour.
+          # A job that executes nothing is the failure this run exists to make visible, and
+          # "a green row" cannot distinguish it from a healthy one.
+          printf -- '- tests: `%s`\n\n' "${COUNTS:-not measured}" >> "$GITHUB_STEP_SUMMARY"
+          # PASS needs BOTH the suite step and the count gate, because they answer different
+          # questions. The suite step answers "did anything pytest ran fail" -- measured
+          # 2026-11-13, pytest exits 1 when every test errors at setup, so it does catch that --
+          # but it is silent about a suite that ran FEWER tests than were collected, which is
+          # green to pytest. The gate answers "did every collected test actually pass". The gate
+          # also runs after an earlier step dies, since it carries `if: always()`, and then
+          # reports that it could not measure, leaving `ok` unset or `no`.
+          if [ "$OUTCOME" = success ] && [ "$COUNTS_OK" = yes ]; then
+            printf '**Result: PASS**\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '**Result: FAIL**\n' >> "$GITHUB_STEP_SUMMARY"
+          fi

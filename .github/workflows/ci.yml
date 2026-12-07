@@ -1,0 +1,44 @@
+name: Repository Checks
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  validate:
+    name: Validate Repository Files
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+    - name: Check required files exist
+      run: |
+        test -f LICENSE
+        test -f README.md
+        test -f CONTRIBUTING.md
+        test -f SECURITY.md
+        test -f CODE_OF_CONDUCT.md
+        test -f .clabot
+        echo "All required template files present"
+
+    # GitHub rejects a workflow file with a repeated key and runs none of its jobs. This is the one
+    # required job in a file of its own, so it still runs when another file is the broken one.
+    - name: Every workflow file is one GitHub can load
+      run: python3 -I .github/scripts/check_workflows.py
+
+    - name: Validate markdown files
+      uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+      with:
+        globs: '**/*.md'
+        config: |
+          {
+            "default": true,
+            "MD013": false,
+            "MD033": false,
+            "MD041": false
+          }
+      continue-on-error: true

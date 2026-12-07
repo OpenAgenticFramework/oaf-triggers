@@ -1,0 +1,9 @@
+# Licence, contribution terms and security policy are owner decisions (issue #587).
+# With "require review from code owners" turned on for main, a change to any of these
+# needs the owner's approval.
+
+/LICENSE                @oscarvalenzuelab
+/NOTICE                 @oscarvalenzuelab
+/THIRD_PARTY_NOTICES.md @oscarvalenzuelab
+/.clabot                @oscarvalenzuelab
+/SECURITY.md            @oscarvalenzuelab

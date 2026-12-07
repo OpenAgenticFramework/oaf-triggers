@@ -1,0 +1,176 @@
+name: Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    # Drafts: required jobs fail at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      # Required check: a skip would count as passing, so on a draft it fails here, before
+      # any work. Marking the pull request ready starts the run that counts.
+      - name: A draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "This pull request is a draft. test runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+      - run: uv run oaf-lint src
+      # The tests that need a database and the contract suites run in db-tests.
+      - run: uv run pytest -q --ignore=tests/db --ignore=tests/contract
+
+  # Every test, on a Postgres 16 bootstrapped and migrated by the pinned oaf-api image, then
+  # m11_triggers through that image's oaf-migrate, so its guard checks this repository's
+  # tables and definers. Red at the migrate step until oaf-api describes this chain: see
+  # ci/oaf-api-image, which is why that file carries no digest yet.
+  db-tests:
+    name: db-tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        # Postgres 16 with pgvector 0.8.0, by digest, as oaf-api's CI: from oaf-api#459 its
+        # bootstrap creates the `vector` extension, which plain postgres:16 does not have.
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CI: "true"
+    steps:
+      # Required check: a skip would count as passing, so on a draft it fails here, before
+      # any work. Marking the pull request ready starts the run that counts.
+      - name: A draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "This pull request is a draft. db-tests runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the merge base of the range must be reachable
+      # Whether this change is documentation-only (OpenAgenticFramework#698). Every step below
+      # reads the answer and skips on a documentation-only PULL REQUEST; on a push to main and on
+      # a dispatch they run whatever it says.
+      #
+      # THE DECISION IS MADE INSIDE THIS JOB, in a step, and not in a separate `changes` job.
+      # `db-tests` is a required check and GitHub counts a skipped required check as passing, so
+      # this job must always run and always report: it may carry no job-level `if:` (the draft
+      # guard, tests/test_ci_draft_gate.py, refuses one), and so it cannot `need` a job either --
+      # a job whose dependency failed or skipped is skipped with it unless a job-level `if:` keeps
+      # it alive. So it always runs, and what a documentation-only change saves is the steps: the
+      # deploy key, `uv sync`, the image pull check, the migrations and the suite. A step-level
+      # `if:` cannot gate the `services:` container above: GitHub starts that before the first
+      # step, so the Postgres image pull and cluster start are still paid.
+      #
+      # Every step gate carries `github.event_name != 'pull_request' ||` first, so only a pull
+      # request can ever skip: on a push to main the classifier answers a real range, and a
+      # documentation-only push would otherwise skip the work on the one ref that must always be
+      # fully tested.
+      #
+      # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. The
+      # classifier is taken from the BASE revision, never from the checkout: the checkout is the
+      # pull request's tree, and a pull request that could edit the classifier could skip its own
+      # checks. Every way of not knowing -- no range, no classifier at the base, a failed diff, an
+      # empty diff, an error -- answers `false`, and everything below runs.
+      - name: Is this change documentation-only?
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: ./.github/actions/github-host-keys
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv python install 3.12
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv sync --frozen
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        name: the pinned oaf-api image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=$(sed -n 's/^image=//p' ci/oaf-api-image)
+          commit=$(sed -n 's/^commit=//p' ci/oaf-api-image)
+          if [ -z "$image" ] || [ -z "$commit" ]; then
+            echo "::error::ci/oaf-api-image names no image: oaf-api has not yet described the" \
+                 "m11_triggers chain, so no image's guard can accept these migrations." \
+                 "See that file and the pull request body."
+            exit 1
+          fi
+          if ! docker image inspect "$image" > /dev/null 2>&1; then
+            echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            docker pull "$image"
+            docker logout ghcr.io
+          fi
+          built=$(docker image inspect "$image" \
+            --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          if [ "$built" != "$commit" ]; then
+            echo "the pinned image was built from '$built', not oaf-api $commit" >&2
+            exit 1
+          fi
+          echo "OAF_API_IMAGE=$image" >> "$GITHUB_ENV"
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        name: bootstrap and migrate
+        run: |
+          scripts/db_setup.sh "$OAF_API_IMAGE" 127.0.0.1 \
+            "${{ job.services.postgres.ports['5432'] }}" "${{ runner.temp }}/oaf-secrets"
+      # The collect is quoted beside the run: a suite that collected fewer tests than it did
+      # yesterday passes just as quietly as one that collected them all.
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv run pytest --collect-only -q | tail -1
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv run pytest -q
+        env:
+          OAF_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/oaf
+          OAF_TEST_SECRETS_DIR: ${{ runner.temp }}/oaf-secrets
+      - if: ${{ (always()) && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+        run: chmod -R u+w "${{ runner.temp }}/oaf-secrets" 2> /dev/null || true; rm -rf "${{ runner.temp }}/oaf-secrets"

@@ -1,0 +1,145 @@
+name: CLA Auto Sign
+
+# Records a contributor's acceptance of the CLA when they post the acceptance sentence as a pull
+# request comment. The rule for what counts as acceptance, and what is recorded, is written at the
+# top of .github/scripts/cla_sign.py. In short: the whole comment must be the sentence (case and
+# surrounding whitespace ignored, one full stop optional), so a quote, a negation or a longer
+# comment signs nobody; each signature appends the login, the comment's URL and time and the CLA
+# text's SHA-256 to .github/cla-signatures.jsonl on the branch `cla-signatures` (cut from the
+# default branch on first use; the default branch is protected and never written).
+#
+# `cla-check` posts the commit status `cla/signatures` on each pull request: success when every
+# commit author is in the default branch's .clabot `contributors` or has signed the current CLA
+# text on `cla-signatures`. It runs on `pull_request_target` so it can post a status on a fork's
+# pull request, and for that reason it never checks out or runs pull request code: it reads the
+# commit authors of one pinned head sha through the API, decides with the base repository's own
+# script, and posts the status on exactly that sha. A new signature re-decides every open pull
+# request with a commit by the signer.
+#
+# This file, cla_sign.py and test_cla_sign.py are identical in all 13 OpenAgenticFramework
+# repositories except for `runs-on:`. Change all 13 together, then run
+# `python3 -I .github/scripts/cla_sign.py copies` to confirm.
+#
+# The signing job checks out the DEFAULT branch, never the pull request, and runs only our own
+# script from it: a commenter supplies text, which reaches the script through the environment and
+# is never interpolated into a command.
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  pull_request:
+    paths:
+      - .github/workflows/cla-auto-sign.yml
+      - .github/scripts/cla_sign.py
+      - .github/scripts/test_cla_sign.py
+
+jobs:
+  auto-sign:
+    # A cheap prefilter so ordinary comments start no job: one word of the sentence (PREFILTER in
+    # cla_sign.py), because a client may wrap the sentence anywhere else. It matches quotes,
+    # negations and discussion too; the decision is the `decide` step.
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'hereby')
+    # The one line allowed to differ between the 13 copies.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      result: ${{ steps.record.outputs.result }}
+    # One signing job at a time per repository, and every one waits its turn. Without the queue
+    # setting a group keeps a single pending slot, so a third signer arriving while one runs and one
+    # waits would cancel the waiting one -- the lost signature this queue exists to prevent. The
+    # script's bounded fetch-and-retry covers anything else pushing to the signatures branch.
+    concurrency:
+      group: cla-auto-sign
+      queue: max
+      cancel-in-progress: false
+
+    steps:
+      # The event's own commit, on the default branch; never the pull request. The script reads the
+      # CLA text from it, then moves this checkout to the signatures branch; the job's token stays
+      # in the checkout's git config for the push.
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Decide whether the comment is an acceptance
+        id: decide
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: python3 -I .github/scripts/cla_sign.py check
+
+      - name: Record the signature
+        id: record
+        if: steps.decide.outputs.accepted == 'true'
+        env:
+          LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          SIGNED_AT: ${{ github.event.comment.created_at }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: python3 -I .github/scripts/cla_sign.py sign
+
+      # Also on `already`, so a re-run after this step failed still answers. `cla-check` below
+      # then posts the status.
+      - name: Confirm on the pull request
+        if: steps.record.outputs.result == 'signed' || steps.record.outputs.result == 'already'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          CLA_SHA256: ${{ steps.record.outputs.cla_sha256 }}
+          RESULT: ${{ steps.record.outputs.result }}
+        with:
+          script: |
+            const { LOGIN, COMMENT_URL, CLA_SHA256, RESULT } = process.env;
+            const what = RESULT === 'signed'
+              ? 'Your CLA signature has been recorded: ' + COMMENT_URL
+              : 'Your CLA signature was already on record for this CLA text; this comment: ' +
+                COMMENT_URL;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: 'Thanks @' + LOGIN + '! ' + what + ' (CLA text sha256 `' + CLA_SHA256 +
+                '`). The `cla/signatures` check on this pull request will update shortly.'
+            });
+
+  cla-check:
+    needs: auto-sign
+    # On every push to a pull request, and right after a signature was recorded (or found already
+    # on record) for the pull request commented on.
+    if: always() && (github.event_name == 'pull_request_target' || needs.auto-sign.outputs.result == 'signed' || needs.auto-sign.outputs.result == 'already')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      # The base repository's default branch: its .clabot and its script. Never the pull request.
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The script reads the head ONCE and the commits of exactly that sha (every page; above its
+      # cap it posts an error), and posts the status on that sha. After a signature it also
+      # re-decides every open pull request with a commit by the signer, not only this one.
+      - name: Post the cla/signatures status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          SIGNER: ${{ github.event.comment.user.login }}
+        run: python3 -I .github/scripts/cla_sign.py status
+
+  self-test:
+    # Runs pull request code, so it stays on a GitHub-hosted runner in every repository, the
+    # four whose signing job uses the self-hosted runners included.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test the CLA script and this workflow
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_cla_sign.py' -v

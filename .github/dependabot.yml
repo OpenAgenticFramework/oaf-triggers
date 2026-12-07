@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # Enable version updates for GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "ci"
+    # One pull request a week for every action bump, not one each: each ran the full suite.
+    # Security updates are not in this group: they keep their own pull request, as soon as it exists.
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]

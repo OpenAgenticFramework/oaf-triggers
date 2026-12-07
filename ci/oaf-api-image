@@ -1,0 +1,38 @@
+# The oaf-api image the database tests bootstrap from (scripts/db_setup.sh), by digest, and the
+# oaf-api commit it was built from (the image's org.opencontainers.image.revision label; CI checks
+# the two agree).
+#
+# oaf-api owns the guard for schema m11_triggers and ships none of its SQL: it pins every table,
+# policy and definer here by digest, read from db/guard/external/m11_triggers.json, which is
+# generated from this repository. No published image describes this chain yet: the paired oaf-api
+# change (branch p2/triggers-1-guard) does. Until it merges and oaf-api publishes its main image,
+# this file names no image and db-tests stops at the step that reads it, saying so.
+# The oaf-api main image at 7df44b1 (image run 44171440911): the first whose guard knows the
+# m11_triggers chain (oaf-api#417).
+# Now the oaf-api main image at 289d70e (image run 44187207229): oaf-api#430, the handler's read of oaf.firing_binding (0003).
+# Now the oaf-api main image at 01b80e8 (image run 44198266070): oaf-api#434, the pins for 0004 (M11 watcher reader).
+# Now the oaf-api main image at 5d42b01 (image run 44202474983): oaf-api#432 (M3's webhook
+# secret operations) and oaf-api#438 (kernel b7a7212: verify needs no tenant on the wire).
+# Now the oaf-api main image at 9021445 (image run 44243310801): oaf-api#447, the firing-job binding and the 0005 pins.
+# Now the oaf-api main image at a6b4da2 (image run 44248389965): oaf-api#448, the 0006 pins and
+# m01_identity/0037 (the watcher item firing's read of the poll binding).
+# Now the oaf-api main image at 07c39d8 (image run 44253712798): oaf-api#449, the triggers logins and the 0007 pins.
+# Now the oaf-api main image at 8b96fe4 (image run 44411353269): oaf-api#465, M11's A76 pinned to
+# oaf_worker from 0008 (oaf-triggers#27). It includes oaf-api#459 (bootstrap needs pgvector, so
+# CI's Postgres is pgvector/pgvector:0.8.0-pg16 by digest) and oaf-api#464 (a serving oaf-api
+# refuses to start without OAF_ADMISSION_PASSWORD_FILE). This repository's CI runs only the
+# image's bootstrap and oaf-migrate, never the app, so no admission password file is mounted.
+# Now the oaf-api main image at 8473765 (image run 44601359929): oaf-api#506 guard pins for 0009
+# Now the oaf-api main image at 46a2d72 (image run 44686319224): oaf-api#531's guard pin for 0010.
+# Now the oaf-api main image at b08a64d (image run 44736012786), which includes oaf-api#539 (dd741d8), the guard pins for 0011 (inbound email).
+# Now the oaf-api main image at c1ffd43 (image run 44852440606): oaf-api#568, the guard's
+# external chain and A16's pin moved to 0012 -- the first image whose guard knows this
+# repository's connector-watcher revision, and whose chain carries oaf/0032-0033 (the
+# six-argument A169 that 0012's A16 calls).
+# Now the oaf-api main image at 8e55619 (image run 46181944321): oaf-api#641,
+# oaf.current_run_on_behalf_of() (m01_identity/0048), which the internal listener's
+# resolver reads for a forwarded run credential (OpenAgenticFramework#627).
+# Now the oaf-api main image at 39e90a7 (image run 46217807146): oaf-api#651, the guard pin for
+# 0013 (A14 runs a trigger a person stopped, OpenAgenticFramework#656).
+image=ghcr.io/openagenticframework/oaf-api@sha256:70f194a371334b6719e36c4b3ace9e57b2192f33878bfd342de300fcc79ce1ce
+commit=39e90a758f6111505f9a55af4bd73941f0988a8e
