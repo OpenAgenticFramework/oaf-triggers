@@ -107,7 +107,7 @@ We welcome code contributions for:
 Run these from the repository root. CI runs the same ones.
 
 ```bash
-uv sync                                       # setup; needs SSH access to oaf-kernel
+uv sync                                       # setup; fetches oaf-kernel over https
 uv run ruff check .                           # lint
 uv run ruff format --check .                  # format check
 uv run mypy src                               # types
@@ -133,7 +133,7 @@ Migrate order in compose: `migrate-api → migrate-runner → migrate-orchestrat
 The flood test (`test_webhook_flood_of_500_calls_starts_at_most_the_limits`) and the watcher tests need
 the real stack (orchestrator and runner), on a machine with enough memory.
 Run locally: `docker compose up` from the glue repository (service `triggers`).
-Build the image: `docker build --ssh default -t oaf-triggers .`
+Build the image: `docker build -t oaf-triggers .`
 
 ## Coding Standards
 
