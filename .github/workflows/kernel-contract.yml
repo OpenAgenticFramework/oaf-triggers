@@ -53,11 +53,6 @@ jobs:
       REQUESTED: ${{ inputs.kernel_sha || 'nightly' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
-      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
-      - uses: ./.github/actions/github-host-keys
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - name: resolve the kernel commit
@@ -81,8 +76,6 @@ jobs:
           SHA: ${{ steps.kernel.outputs.sha }}
         run: |
           uv pip install --reinstall-package oaf-kernel "oaf-kernel @ git+${KERNEL_REPO}@${SHA}"
-          # The tests run kernel code: the deploy key leaves the agent before they start.
-          ssh-add -D
       # `tests/contract` uses tests/dbfixtures.py, which needs a BOOTSTRAPPED database and the
       # secrets directory the bootstrap writes -- not a bare `postgres` service. Without these the
       # fixtures fail at setup, every test errors, and the job is red having executed nothing. That
