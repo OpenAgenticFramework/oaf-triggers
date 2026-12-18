@@ -25,6 +25,25 @@ is one definer call as the trigger service's firing login, which answers a word.
 
 **Content is untrusted** (contract section 2): the listener reads only the ``Message-ID`` header,
 with the lenient parser, and never logs an address, a header or a body; logs name exception types.
+
+**And so is the envelope.** ``envelope.mail_from`` is whatever the connecting client typed after
+``MAIL FROM``; this listener runs no ``AUTH`` and verifies no sending host. So the sender allowlist
+**authorises a sender it does not authenticate**: it answers *is this address allowed to start this
+trigger*, never *is this really that address*. Anyone who can open a connection here can name an
+allowed sender.
+
+What stands between that and a run is the address itself: ``admin.inbound_email.new_local_part``
+draws it from ``secrets``, so the address is a secret as much as an address and an attacker needs
+both halves. That is a second factor, not an authentication of the first, and it is spent the first
+time the address is written down anywhere.
+
+**So this listener must not be reachable from the open internet.** It belongs behind a relay that
+enforces SPF, DKIM and DMARC for ``in.<mail domain>`` and passes on only what survives, or on a
+network reachable only from that relay's hosts. Its compose profile being off by default means an
+operator has to do something deliberate to expose it -- and nothing in the protocol below will stop
+them once they have, which is why the boundary is written here rather than left to be inferred from
+the allowlist's name. Adding ``AUTH``, or refusing a peer that is not the configured relay, is work
+this listener does not do today.
 """
 
 import asyncio

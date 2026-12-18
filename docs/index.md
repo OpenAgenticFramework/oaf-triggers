@@ -13,7 +13,7 @@ nav_order: 1
 - **Webhooks** (phase 2). One unguessable URL per trigger, checked by a signing secret or a header key before the body is read, with two response modes (answer at once, or wait for the result) and per-trigger limits.
 - **Schedules** (phase 2). Cron or a plain interval, always with a time zone, correct across daylight-saving changes, with a missed-run policy.
 - **Watchers** (phase 2 sample watcher, phase 4 connector watchers). Poll an RSS feed or an HTTP endpoint, later new email or new GitHub issues; one run per new item and never a replay after a restart.
-- **Inbound email** (phase 4). A random address per trigger on the installation's mail domain, a sender allowlist, attachments stored as files.
+- **Inbound email** (phase 4). A random address per trigger on the installation's mail domain, a sender allowlist, attachments stored as files. The allowlist authorises a sender it does not authenticate, so the listener belongs behind a relay that enforces SPF, DKIM and DMARC — see [before you turn the SMTP listener on](how-it-works.md#before-you-turn-the-smtp-listener-on).
 - **Suspension handling.** Stops a tenant's triggers when the tenant is suspended and turns exactly those back on.
 
 It does not run anything itself. It asks [oaf-orchestrator](https://openagenticframework.github.io/oaf-orchestrator/) to start the run. See [How it works](how-it-works.md).

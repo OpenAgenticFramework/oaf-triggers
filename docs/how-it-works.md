@@ -16,6 +16,33 @@ One image, `ghcr.io/openagenticframework/oaf-triggers`, run as the `triggers` se
 | main service | public `:8004`, internal `:9000` | `/v1/triggers` administration and `/v1/hooks/{hook_token}` webhooks, routed here by the API gateway; the internal operations; the schedule and watcher loops | 2 |
 | `oaf-triggers smtp` | port 2525 inside the container | Receives inbound email | 4 |
 
+### Before you turn the SMTP listener on
+
+**The sender allowlist authorises a sender it does not authenticate. Do not expose this listener
+directly.**
+
+The listener takes the sender from the SMTP `MAIL FROM` command — a value the connecting client
+types. It runs no `AUTH` and checks no sending host. So the allowlist answers *is this address
+allowed to start this trigger*, never *is this really that address*: anyone who can open a
+connection to the listener can claim an allowed sender.
+
+The trigger's address is the other half, and it is a real one — the local part is drawn from a
+cryptographic random source, so an attacker needs both the address and an allowed sender. Treat it
+as a secret: it stops being a second factor the moment it is written into a ticket, a mailing list
+or a forwarding rule.
+
+**What to do:**
+
+1. Put a mail relay in front of it. The relay enforces SPF, DKIM and DMARC for `in.<mail domain>`
+   and forwards only what passes.
+2. Reach the listener only from that relay — a private network or a host allowlist. Port 2525 is
+   inside the container and its compose profile is off by default; keep it that way until step 1
+   exists.
+3. Set MX records for `in.<mail domain>` to the relay, never to this listener.
+
+Without step 1, the sender allowlist is a convenience for sorting your own mail, not a security
+control, and it should not be the only thing standing between a stranger and a run.
+
 ## Packages (planned)
 
 | Package | Responsibility | Phase |
