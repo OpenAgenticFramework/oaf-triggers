@@ -26,22 +26,39 @@ types. It runs no `AUTH` and checks no sending host. So the allowlist answers *i
 allowed to start this trigger*, never *is this really that address*: anyone who can open a
 connection to the listener can claim an allowed sender.
 
-The trigger's address is the other half, and it is a real one — the local part is drawn from a
-cryptographic random source, so an attacker needs both the address and an allowed sender. Treat it
-as a secret: it stops being a second factor the moment it is written into a ticket, a mailing list
-or a forwarding rule.
+**And a trigger need not have an allowlist at all.** When none is set, any sender is admitted and
+the envelope is not consulted — so for that trigger the address alone is the entire control.
+
+The address is a real control: its local part comes from a cryptographic random source, so guessing
+it is not a practical attack. But it is a secret rather than an authentication, and there is only
+one of it. Treat it accordingly — a forwarded mail, a ticket, a mailing list or a logged envelope
+hands over the whole control for a trigger with no allowlist, and one of two halves for the rest.
 
 **What to do:**
 
-1. Put a mail relay in front of it. The relay enforces SPF, DKIM and DMARC for `in.<mail domain>`
-   and forwards only what passes.
+1. Put a mail relay in front of it, enforcing SPF, DKIM and DMARC for `in.<mail domain>` and
+   forwarding only what passes. **That is not enough on its own:** those three authenticate a
+   *domain*, while the allowlist matches a *full address*, so anyone who can send through an
+   authorised host for that domain can still choose the local part in `MAIL FROM`. The relay must
+   bind the identity it authenticates to the envelope sender, or rewrite the envelope to one it
+   has authenticated.
 2. Reach the listener only from that relay — a private network or a host allowlist. Port 2525 is
    inside the container and its compose profile is off by default; keep it that way until step 1
    exists.
 3. Set MX records for `in.<mail domain>` to the relay, never to this listener.
 
-Without step 1, the sender allowlist is a convenience for sorting your own mail, not a security
-control, and it should not be the only thing standing between a stranger and a run.
+**Steps 1 and 2 are both required, not alternatives.** Restricting the peer to a relay achieves
+nothing if that relay authenticates nobody, and a relay that authenticates perfectly achieves
+nothing if a client can reach port 2525 directly.
+
+Without step 1 the allowlist does still reject a sender it does not list — it is not useless — but
+it cannot stop a direct client naming one, so it should not be the only thing between a stranger
+and a run.
+
+One smaller thing worth knowing when you place this: an unknown address and a known address with a
+disallowed sender both answer `550`, with different text, so a client can tell them apart. With a
+hundred-bit local part that is not a route to discovering an address, but it does let someone who
+has obtained one confirm it is live.
 
 ## Packages (planned)
 

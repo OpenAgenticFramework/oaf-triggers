@@ -32,14 +32,31 @@ with the lenient parser, and never logs an address, a header or a body; logs nam
 trigger*, never *is this really that address*. Anyone who can open a connection here can name an
 allowed sender.
 
-What stands between that and a run is the address itself: ``admin.inbound_email.new_local_part``
-draws it from ``secrets``, so the address is a secret as much as an address and an attacker needs
-both halves. That is a second factor, not an authentication of the first, and it is spent the first
-time the address is written down anywhere.
+**And the allowlist is optional.** ``admin.inbound_email.normalise_allowlist`` stores ``None`` for
+a trigger that names no senders, and ``None`` admits any sender. For such a trigger the envelope is
+not even consulted: **the address is the entire control.**
+
+So the one thing that always stands between a stranger and a run is the address.
+``admin.inbound_email.new_local_part`` draws it from ``secrets``, which makes guessing it
+infeasible -- but it is a secret, not an authentication, and there is only one of it. Calling it a
+second factor would be wrong: a second factor is something an attacker must defeat separately, and
+an unauthenticated sender claim is not something to defeat. Anything that discloses the address --
+a forwarded mail, a ticket, a mailing list, a logged envelope -- hands over the whole control for
+triggers with no allowlist, and one of two halves for the rest.
 
 **So this listener must not be reachable from the open internet.** It belongs behind a relay that
-enforces SPF, DKIM and DMARC for ``in.<mail domain>`` and passes on only what survives, or on a
-network reachable only from that relay's hosts. Its compose profile being off by default means an
+authenticates senders, **and** on a network reachable only from that relay's hosts. Those are two
+requirements, not alternatives: restricting the peer to a relay does nothing if that relay
+authenticates nobody, and a relay that authenticates perfectly does nothing if a client can bypass
+it and reach port 2525 directly.
+
+**SPF, DKIM and DMARC are necessary and not sufficient here**, which is easy to get wrong. They
+authenticate a *domain*: SPF authorises a sending host for the envelope domain, and DMARC aligns
+the ``From:`` header domain with it. The allowlist matches a **full address**, so none of the three
+establishes that this particular mailbox sent the mail -- anyone able to send through an authorised
+host for that domain can put any local part in ``MAIL FROM``. A relay in front of this listener has
+to bind the identity it authenticates to the envelope sender the allowlist reads, or the allowlist
+is still checking a value the sender chose. Its compose profile being off by default means an
 operator has to do something deliberate to expose it -- and nothing in the protocol below will stop
 them once they have, which is why the boundary is written here rather than left to be inferred from
 the allowlist's name. Adding ``AUTH``, or refusing a peer that is not the configured relay, is work

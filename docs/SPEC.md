@@ -29,8 +29,10 @@ this file and those disagree, they win; say so on the issue.
 - **Watchers**: the credential-free sample watcher (RSS, HTTP poll; phase 2), then connector watchers
   (new email, new GitHub issue; phase 4). One run per new item; a restart never replays.
 - **Inbound email** (phase 4): `<random>@in.<install domain>`, a sender allowlist, attachments as files.
-  The allowlist is an authorisation check over an unauthenticated `MAIL FROM`; the listener runs no `AUTH`
-  and must sit behind a relay enforcing SPF, DKIM and DMARC.
+  The allowlist is optional (a trigger naming no senders admits any) and where set is an authorisation
+  check over an unauthenticated `MAIL FROM`; the listener runs no `AUTH`. SPF, DKIM and DMARC authenticate
+  a domain, not a mailbox, so it must sit behind a relay that binds the identity it authenticates to the
+  envelope sender **and** be unreachable except from that relay.
 - **Suspension handling**: stop a tenant's triggers and switch exactly those back on.
 - **Its own `oaf.*` definers** (written, tested and migrated here; pinned by M1's guard).
 
