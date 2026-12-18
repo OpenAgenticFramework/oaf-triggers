@@ -152,6 +152,8 @@ def plant_schedule(
     next_fire_at: str,
     every_minutes: int | None = 60,
     daily_at: str | None = None,
+    cron: str | None = None,
+    time_zone: str = "UTC",
     missed: str = "run_once",
     enabled: bool = True,
     suspended_by_tenant: bool = False,
@@ -167,9 +169,9 @@ def plant_schedule(
         (tenant, trigger, enabled, suspended_by_tenant, max_starts_per_minute),
     )
     rows.su.execute(
-        f"INSERT INTO {SCHEMA}.schedules (tenant_id, trigger_id, every_minutes, daily_at, "
-        f"time_zone, missed, next_fire_at) VALUES (%s, %s, %s, %s, 'UTC', %s, {next_fire_at})",
-        (tenant, trigger, every_minutes, daily_at, missed),
+        f"INSERT INTO {SCHEMA}.schedules (tenant_id, trigger_id, every_minutes, daily_at, cron, "
+        f"time_zone, missed, next_fire_at) VALUES (%s, %s, %s, %s, %s, %s, %s, {next_fire_at})",
+        (tenant, trigger, every_minutes, daily_at, cron, time_zone, missed),
     )
     return trigger
 
@@ -418,3 +420,109 @@ def test_the_shared_worker_login_runs_no_schedule_step(
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             worker.execute(statement)
     due(firing)  # control: the loop's login runs A81
+
+
+# --- oaf-triggers#13: one row's arithmetic cannot end the batch -----------------------------------
+
+# Every way the schedule arithmetic refuses, each measured to raise SQLSTATE 22023 on a bootstrapped
+# database, and each reachable: a zone this server's tz data does not carry, a cron whose next slot
+# is past next_slot's 401-day scan (`0 0 29 2 *` validates at creation inside 400 days and then
+# computes a following slot four years out), and a cron the slot reader rejects outright.
+UNUSABLE = [
+    pytest.param({"cron": None, "every_minutes": None, "daily_at": "00:00",
+                  "time_zone": "Mars/Olympus"}, id="zone-this-server-does-not-know"),
+    pytest.param({"cron": "0 0 29 2 *", "every_minutes": None, "daily_at": None},
+                 id="cron-whose-next-slot-is-past-the-scan"),
+    pytest.param({"cron": "nonsense", "every_minutes": None, "daily_at": None},
+                 id="cron-the-slot-reader-refuses"),
+]
+
+
+@pytest.mark.parametrize("unusable", UNUSABLE)
+def test_one_unusable_schedule_does_not_stop_another_tenants(
+    su: psycopg.Connection, firing: psycopg.Connection, rows: Rows, unusable: dict[str, Any]
+) -> None:
+    """A81 takes up to 500 due rows across every tenant in one call. Before 0014 a row whose
+    arithmetic raised aborted the whole call, and `ORDER BY next_fire_at` put that row first on
+    every later call too, so no tenant's schedules fired again until somebody found it by hand.
+
+    The unusable row is planted **due earlier** than the healthy one, so it is reached first. What
+    this asserts is the healthy tenant's firing, not merely that the call returned: a call that
+    returned having fired nothing would pass an exception check and still be the defect."""
+    broken_tenant, healthy_tenant = rows.tenant(), rows.tenant()
+    broken = plant_schedule(
+        rows, broken_tenant, next_fire_at="now() - interval '20 seconds'", **unusable
+    )
+    healthy = plant_schedule(
+        rows,
+        healthy_tenant,
+        next_fire_at="now() - interval '10 seconds'",
+        every_minutes=None,
+        daily_at="00:00",
+    )
+
+    fired, _, _ = due(firing)
+
+    assert fired >= 1, "the healthy tenant's slot did not fire"
+    [(key, outcome, _, payload)] = firings(su, healthy)
+    assert outcome == "pending" and payload == {"slot": key}
+    assert jobs(su, healthy) == [(healthy_tenant, "schedule_firing", f"schedule:{key}", "queued")]
+    assert firings(su, broken) == [], "the unusable schedule fired something"
+    assert jobs(su, broken) == [], "the unusable schedule queued a job"
+
+
+@pytest.mark.parametrize("unusable", UNUSABLE)
+def test_an_unusable_schedule_is_put_an_hour_out_and_counts_for_nothing(
+    su: psycopg.Connection, firing: psycopg.Connection, rows: Rows, unusable: dict[str, Any]
+) -> None:
+    """The row is pushed forward so it leaves the due set, which is what stops it heading every
+    later batch. It must also count for nothing: the per-row block is a subtransaction, so its
+    writes are rolled back while `fired`, `missed` and `limited` are plpgsql variables a rollback
+    does not touch -- a row that raised after counting itself would leave the count standing."""
+    tenant = rows.tenant()
+    trigger = plant_schedule(
+        rows, tenant, next_fire_at="now() - interval '20 seconds'", **unusable
+    )
+
+    assert due(firing) == (0, 0, 0)
+
+    pushed, last_slot = su.execute(
+        f"SELECT next_fire_at > now() + interval '50 minutes', last_fired_slot "
+        f"FROM {SCHEMA}.schedules WHERE trigger_id = %s",
+        (trigger,),
+    ).fetchone()
+    assert pushed, "the unusable row stayed in the due set and would head the next batch too"
+    assert last_slot is None
+    assert events(su, trigger, "trigger.schedule.missed") == []
+
+
+def test_a_database_level_failure_still_ends_the_call(
+    su: psycopg.Connection, firing: psycopg.Connection, rows: Rows
+) -> None:
+    """The per-row block catches `invalid_parameter_value` and nothing else, so the three
+    arithmetic refusals above are skipped while a fault that is about the database rather than
+    about one tenant's cron still fails the call. A batch that swallowed those would skip rows and
+    report that it had run.
+
+    Proven by making a write inside the loop fail: `oaf.jobs` gains a trigger that raises
+    `serialization_failure`, which a correct handler does not catch."""
+    tenant = rows.tenant()
+    plant_schedule(
+        rows, tenant, next_fire_at="now() - interval '10 seconds'", every_minutes=None,
+        daily_at="00:00",
+    )
+    su.execute(
+        "CREATE FUNCTION pg_temp_refuse() RETURNS trigger LANGUAGE plpgsql AS "
+        "$$ BEGIN RAISE EXCEPTION 'planted' USING ERRCODE = '40001'; END $$"
+    )
+    su.execute(
+        "CREATE TRIGGER planted_refusal BEFORE INSERT ON oaf.jobs "
+        "FOR EACH ROW EXECUTE FUNCTION pg_temp_refuse()"
+    )
+    try:
+        with pytest.raises(psycopg.errors.SerializationFailure):
+            firing.execute(DUE).fetchone()
+    finally:
+        firing.rollback()
+        su.execute("DROP TRIGGER planted_refusal ON oaf.jobs")
+        su.execute("DROP FUNCTION pg_temp_refuse()")
