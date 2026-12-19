@@ -37,7 +37,7 @@ from tests.db.admin_support import (
     plant_node,
     repin,
 )
-from tests.db.test_schedules import events, firings, jobs, plant_schedule
+from tests.db.test_schedules import events, firings, jobs, on_time_slot, plant_on_time
 from tests.dbfixtures import SCHEMA, Rows
 
 # The schedule loop's own login (oaf-triggers#24): A81, the dequeue and the finish are its alone.
@@ -145,14 +145,7 @@ def _clear_queue(su: psycopg.Connection) -> None:
 
 
 def _due_now(rows: Rows, tenant: uuid.UUID, **kwargs: Any) -> uuid.UUID:
-    return plant_schedule(
-        rows,
-        tenant,
-        next_fire_at="now() - interval '5 seconds'",
-        every_minutes=None,
-        daily_at="00:00",
-        **kwargs,
-    )
+    return plant_on_time(rows, tenant, **kwargs)
 
 
 def _credential_states(su: psycopg.Connection, trigger: uuid.UUID) -> list[tuple[Any, ...]]:
@@ -320,8 +313,9 @@ async def test_a_schedule_credential_is_refused_for_another_trigger_and_another_
     and its key), and neither run exists."""
     _clear_queue(su)
     tenant = rows.tenant()
-    trigger = _due_now(rows, tenant)
-    other = _due_now(rows, tenant)
+    slot = on_time_slot(su)
+    trigger = _due_now(rows, tenant, slot=slot)
+    other = _due_now(rows, tenant, slot=slot)
     with psycopg.connect(login_url(FIRING_LOGIN).replace("+psycopg", "")) as conn:
         conn.execute("SELECT * FROM oaf.enqueue_due_schedules()")
         taken = conn.execute(
