@@ -36,5 +36,7 @@
 # 0013 (A14 runs a trigger a person stopped, OpenAgenticFramework#656).
 # Now the oaf-api main image at 2db49b5, built by the public repository: the earlier pins were
 # private builds that are no longer in the registry.
-image=ghcr.io/openagenticframework/oaf-api@sha256:6a37b9927f3cab93ea6f7bc25057295ee1ee74da7aed2c07367d4c2f8a14dc7d
-commit=2db49b57cac63ed4124a861bda1df29b15a47692
+# Now the oaf-api main image at 28a67a7 (image run 50555795801): oaf-api#152, the guard pin for
+# 0014 (A81 skips an unusable schedule instead of ending the batch, oaf-triggers#13).
+image=ghcr.io/openagenticframework/oaf-api@sha256:10eec5c98caaa50770685f245e6596a0400287212f450d1dd6b451ed2dd305fb
+commit=28a67a762121deb98ab8e6320a2eaa2e97d76ac8
