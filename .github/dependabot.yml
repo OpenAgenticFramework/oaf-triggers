@@ -17,3 +17,19 @@ updates:
       actions:
         applies-to: version-updates
         patterns: ["*"]
+
+  # The container base images. Deliberately not in the group above and not sharing its pull request:
+  # a base bump changes what ships to a customer, so each one gets its own review and its own suite
+  # run. This is the check that was missing when the UI shipped on an Alpine that had stopped taking
+  # security updates at all -- 2 critical and 60 high advisories, every one of them with a fix
+  # published that a dead base can never receive.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "docker"
+    commit-message:
+      prefix: "build"
