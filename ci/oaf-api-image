@@ -38,5 +38,7 @@
 # private builds that are no longer in the registry.
 # Now the oaf-api main image at 28a67a7 (image run 50555795801): oaf-api#152, the guard pin for
 # 0014 (A81 skips an unusable schedule instead of ending the batch, oaf-triggers#13).
-image=ghcr.io/openagenticframework/oaf-api@sha256:10eec5c98caaa50770685f245e6596a0400287212f450d1dd6b451ed2dd305fb
-commit=28a67a762121deb98ab8e6320a2eaa2e97d76ac8
+# Now the oaf-api main image at 2d50d2c (image run 52015015906): oaf-api#196, the guard knows
+# 0015 (narrow reads, OpenAgenticFramework#229).
+image=ghcr.io/openagenticframework/oaf-api@sha256:7cab4177613f245325d85dd5e18fcb8f18498bb3cbdad8adba4d39386b9ad004
+commit=2d50d2cfd8d89ababf137a776b75264cb9270202
